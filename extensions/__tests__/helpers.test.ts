@@ -6,6 +6,9 @@ import {
   isAbortLikeError,
   sleep,
   withTimeout,
+  isStaleCtxError,
+  guardOperation,
+  tryAbort,
 } from "../helpers.js";
 
 // ─── makeChannelName ──────────────────────────────────────────────────────────
@@ -227,5 +230,72 @@ describe("withTimeout", () => {
   it("cleans up the timer on success", async () => {
     // Should not throw or leak — just verifies no unhandled timer
     await withTimeout(Promise.resolve("ok"), 10_000, "timer_cleanup");
+  });
+});
+
+// ─── isStaleCtxError / guardOperation / tryAbort ─────────────────────────────
+
+const STALE = "This extension ctx is stale after session replacement or reload.";
+
+describe("isStaleCtxError", () => {
+  it("recognises pi's stale ctx error", () => {
+    expect(isStaleCtxError(new Error(STALE))).toBe(true);
+  });
+
+  it("ignores unrelated errors", () => {
+    expect(isStaleCtxError(new Error("socket hang up"))).toBe(false);
+    expect(isStaleCtxError(undefined)).toBe(false);
+    expect(isStaleCtxError(STALE)).toBe(true); // raw thrown string
+  });
+});
+
+describe("guardOperation", () => {
+  it("reports a synchronous throw and does not rethrow", () => {
+    const dropped: unknown[] = [];
+    expect(() =>
+      guardOperation(() => {
+        throw new Error(STALE);
+      }, (err) => dropped.push(err)),
+    ).not.toThrow();
+    expect(dropped.length).toBe(1);
+  });
+
+  it("reports a rejected promise instead of leaking an unhandled rejection", async () => {
+    const dropped: unknown[] = [];
+    guardOperation(() => Promise.reject(new Error(STALE)), (err) => dropped.push(err));
+    await sleep(5);
+    expect(dropped.length).toBe(1);
+  });
+
+  it("runs successful operations", () => {
+    const dropped: unknown[] = [];
+    let ran = false;
+    guardOperation(() => {
+      ran = true;
+    }, (err) => dropped.push(err));
+    expect(ran).toBe(true);
+    expect(dropped).toEqual([]);
+  });
+});
+
+describe("tryAbort", () => {
+  it("aborts through a live ctx", () => {
+    let aborted = 0;
+    expect(tryAbort({ abort: () => aborted++ })).toBe(true);
+    expect(aborted).toBe(1);
+  });
+
+  it("returns false for a stale ctx, where even reading .abort throws", () => {
+    const staleCtx = {
+      get abort(): () => void {
+        throw new Error(STALE);
+      },
+    };
+    expect(tryAbort(staleCtx)).toBe(false);
+  });
+
+  it("returns false when there is no ctx", () => {
+    expect(tryAbort(null)).toBe(false);
+    expect(tryAbort({})).toBe(false);
   });
 });

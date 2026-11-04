@@ -175,6 +175,53 @@ export function inboundAction(busy: boolean, steeringEnabled: boolean): InboundA
 }
 
 /**
+ * Pi throws "This extension ctx is stale …" from every `pi`/`ctx` getter once
+ * its session was replaced (/new, /resume, /fork) or reloaded.
+ */
+export function isStaleCtxError(err: unknown): boolean {
+  const message = (err as Error | null)?.message ?? err;
+  return typeof message === "string" && message.includes("extension ctx is stale");
+}
+
+/**
+ * Run a Discord-side operation, dropping it (and reporting it) if it throws —
+ * including when pi rejects the use of a stale `pi`/`ctx`.
+ *
+ * Discord callbacks are invoked from discord.js's EventEmitter, outside pi's
+ * error handling: a throw, or an unhandled rejection from a callback, surfaces
+ * as an uncaughtException and takes the whole process down.
+ */
+export function guardOperation(
+  run: () => unknown,
+  onDrop: (err: unknown) => void,
+): void {
+  try {
+    const result = run();
+    if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+      void Promise.resolve(result).catch(onDrop);
+    }
+  } catch (err) {
+    onDrop(err);
+  }
+}
+
+/**
+ * Abort a turn through a possibly stale ctx. Reading `.abort` on a stale ctx
+ * already throws, so the whole access is guarded. Returns false when nothing
+ * could be aborted (no ctx, or a ctx pi no longer accepts).
+ */
+export function tryAbort(ctxLike: unknown): boolean {
+  try {
+    const abort = (ctxLike as { abort?: () => void } | null | undefined)?.abort;
+    if (typeof abort !== "function") return false;
+    abort.call(ctxLike);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Cut a growing stream into Discord-sized chunks, preferring paragraph
  * boundaries. Returns the completed chunks plus the remainder still buffered.
  */

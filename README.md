@@ -135,6 +135,10 @@ Every Discord event (connect, gateway disconnect, reconnect attempt, login error
 - `/pi-discord-remote status` — channel, output target, gateway ready state, last posted message id, last error
 - `/pi-discord-remote debug 50` — tail the last 50 log lines inside Pi
 - The log is plain text, so an agent with shell access can read it directly
+- `*_dropped` lines are operations Pi rejected after the session was reloaded or
+  replaced (`/reload`, `/new`, `/resume`, `/fork`) — the Discord link belonged to the
+  previous session, so the update was dropped instead of crashing Pi. Run
+  `/pi-discord-remote start` in the terminal to re-link the current session.
 
 ## License
 

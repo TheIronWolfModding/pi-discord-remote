@@ -45,6 +45,9 @@ import {
   withTimeout,
   drainChunks,
   inboundAction,
+  guardOperation,
+  isStaleCtxError,
+  tryAbort,
 } from "./helpers.js";
 
 // ─── Reconnection constants ──────────────────────────────────────────────────
@@ -95,6 +98,35 @@ export default function (pi: ExtensionAPI) {
     lastError = `${new Date().toISOString()} ${kind}: ${message}`;
     logEvent(kind, message);
     console.error(`[pi-discord-remote] ${kind}: ${message}`);
+  }
+
+  /**
+   * A Discord-side callback could not finish (typically a stale `pi`/`ctx`
+   * after /reload, /new, /resume or /fork). Drop the operation instead of
+   * letting it throw into discord.js's EventEmitter, which would kill pi.
+   */
+  function noteDropped(kind: string, err: unknown): void {
+    const message = String((err as Error | null)?.message ?? err);
+    logEvent(kind, isStaleCtxError(err) ? `dropped (stale session ctx): ${message.slice(0, 80)}` : `dropped: ${message}`);
+  }
+
+  /**
+   * `ctx.ui` getters throw once pi's session has been replaced or reloaded.
+   * These wrappers outlive the command that created them (reconnect notices and
+   * status updates come from Discord callbacks), so drop instead of throwing.
+   */
+  function uiCallbacks(ctx: any): {
+    notify: (msg: string, level: "success" | "error" | "warning" | "info") => void;
+    setStatus: (key: string, val: string | undefined) => void;
+  } {
+    return {
+      notify: (msg, level) => {
+        guardOperation(() => ctx.ui.notify(msg, level), (err) => noteDropped("notify_dropped", err));
+      },
+      setStatus: (key, val) => {
+        guardOperation(() => ctx.ui.setStatus(key, val), (err) => noteDropped("set_status_dropped", err));
+      },
+    };
   }
 
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -617,9 +649,14 @@ export default function (pi: ExtensionAPI) {
     );
     connectSetStatus?.("pi-discord-remote", `🔄 Discord: reconnecting (${reconnectAttempt}/${RECONNECT_MAX_ATTEMPTS})…`);
 
-    reconnectTimer = setTimeout(async () => {
+    reconnectTimer = setTimeout(() => {
       if (isShuttingDown) return;
-      await attemptReconnect();
+      // Reconnect runs off discord.js timers, not pi's, so a throw here would
+      // escape as an uncaughtException.
+      guardOperation(
+        () => attemptReconnect(),
+        (err) => noteDropped("reconnect_dropped", err),
+      );
     }, delay);
   }
 
@@ -652,14 +689,18 @@ export default function (pi: ExtensionAPI) {
     client.on("messageCreate", buildMessageHandler());
     attachAbortReactionListener(client);
     client.on("error", (err) => {
-      noteError("client_error", err?.message ?? String(err));
-      setStatus("pi-discord-remote", "⚠️ Discord: error");
+      guardOperation(() => {
+        noteError("client_error", err?.message ?? String(err));
+        setStatus("pi-discord-remote", "⚠️ Discord: error");
+      }, (e) => noteDropped("client_error_listener_dropped", e));
     });
     client.on("shardDisconnect", () => {
-      if (isShuttingDown) return;
-      logEvent("gateway_disconnect", "socket dropped during reconnect, retrying");
-      setStatus("pi-discord-remote", "🔄 Discord: reconnecting…");
-      scheduleReconnect();
+      guardOperation(() => {
+        if (isShuttingDown) return;
+        logEvent("gateway_disconnect", "socket dropped during reconnect, retrying");
+        setStatus("pi-discord-remote", "🔄 Discord: reconnecting…");
+        scheduleReconnect();
+      }, (e) => noteDropped("shard_disconnect_listener_dropped", e));
     });
 
     try {
@@ -698,93 +739,121 @@ export default function (pi: ExtensionAPI) {
   }
 
   function buildMessageHandler() {
+    // Inbound handling touches `pi`/`ctx`, which throw once the session was
+    // replaced or reloaded. Catch here: a rejection escaping into discord.js's
+    // EventEmitter surfaces as an uncaughtException and kills pi.
     return async (message: Message) => {
-      if (!activeConfig) return;
-      if (message.author.bot) return;
-      if (message.channelId !== runtime.activeChannelId) return;
-
-      if (
-        activeConfig.allowedUserIds?.length &&
-        !activeConfig.allowedUserIds.includes(message.author.id)
-      ) {
-        await message.reply("❌ Your user ID is not on the allow-list.").catch(() => {});
-        return;
+      try {
+        await handleInbound(message);
+      } catch (err) {
+        noteDropped("inbound_dropped", err);
       }
-
-      // If waiting for a question answer, route this message to the resolver
-      if (questionResolver && message.channelId === questionChannelId) {
-        if (activeConfig.reactions !== false) {
-          await message.react("✅").catch(() => {});
-        }
-        const resolve = questionResolver;
-        resolve(message.content);
-        return;
-      }
-
-      // A bare "🛑" (or :stop:) sent as a message also aborts the running turn.
-      const normalized = message.content.trim().toLowerCase();
-      if (normalized === "🛑" || normalized === ":stop:" || normalized === "stop") {
-        if (!agentBusy) {
-          await message.reply("Nothing is running to abort.").catch(() => {});
-          return;
-        }
-        if (lastCtx?.abort) {
-          logEvent("abort", "abort requested from Discord stop message");
-          lastCtx.abort();
-          await message.react("🛑").catch(() => {});
-        } else {
-          await message.reply("⚠️ Abort context not available.").catch(() => {});
-        }
-        return;
-      }
-
-      const action = inboundAction(agentBusy, activeConfig.steering !== false);
-
-      if (action === "reject") {
-        await message.reply("⏳ Still processing the previous message — please wait.").catch(() => {});
-        return;
-      }
-
-      if (action === "steer") {
-        // Steering: inject into the running turn instead of rejecting.
-        try {
-          await pi.sendUserMessage(message.content, { deliverAs: "steer" });
-          if (activeConfig.reactions !== false) {
-            await message.react("📥").catch(() => {});
-          }
-        } catch (err: any) {
-          await message.reply(`❌ Steering failed: ${err.message}`).catch(() => {});
-        }
-        return;
-      }
-
-      if (activeConfig.reactions !== false) {
-        await message.react("⏳").catch(() => {});
-      }
-
-      pendingReplyChannelId = message.channelId;
-      pendingReplyUserId = message.author.id;
-      pi.sendUserMessage(message.content);
     };
+  }
+
+  async function handleInbound(message: Message): Promise<void> {
+    if (!activeConfig) return;
+    if (message.author.bot) return;
+    if (message.channelId !== runtime.activeChannelId) return;
+
+    if (
+      activeConfig.allowedUserIds?.length &&
+      !activeConfig.allowedUserIds.includes(message.author.id)
+    ) {
+      await message.reply("❌ Your user ID is not on the allow-list.").catch(() => {});
+      return;
+    }
+
+    // If waiting for a question answer, route this message to the resolver
+    if (questionResolver && message.channelId === questionChannelId) {
+      if (activeConfig.reactions !== false) {
+        await message.react("✅").catch(() => {});
+      }
+      const resolve = questionResolver;
+      resolve(message.content);
+      return;
+    }
+
+    // A bare "🛑" (or :stop:) sent as a message also aborts the running turn.
+    const normalized = message.content.trim().toLowerCase();
+    if (normalized === "🛑" || normalized === ":stop:" || normalized === "stop") {
+      if (!agentBusy) {
+        await message.reply("Nothing is running to abort.").catch(() => {});
+        return;
+      }
+      if (tryAbort(lastCtx)) {
+        logEvent("abort", "abort requested from Discord stop message");
+        await message.react("🛑").catch(() => {});
+      } else {
+        await message.reply("⚠️ Abort context not available.").catch(() => {});
+      }
+      return;
+    }
+
+    const action = inboundAction(agentBusy, activeConfig.steering !== false);
+
+    if (action === "reject") {
+      await message.reply("⏳ Still processing the previous message — please wait.").catch(() => {});
+      return;
+    }
+
+    if (action === "steer") {
+      // Steering: inject into the running turn instead of rejecting.
+      try {
+        await pi.sendUserMessage(message.content, { deliverAs: "steer" });
+        if (activeConfig.reactions !== false) {
+          await message.react("📥").catch(() => {});
+        }
+      } catch (err: any) {
+        await message.reply(`❌ Steering failed: ${err.message}`).catch(() => {});
+      }
+      return;
+    }
+
+    if (activeConfig.reactions !== false) {
+      await message.react("⏳").catch(() => {});
+    }
+
+    pendingReplyChannelId = message.channelId;
+    pendingReplyUserId = message.author.id;
+    try {
+      await pi.sendUserMessage(message.content);
+    } catch (err) {
+      // A replaced/reloaded session rejects this; tell the user instead of
+      // leaving the channel silent (and never let it reach discord.js).
+      noteDropped("inbound_send_dropped", err);
+      await message
+        .reply(
+          "⚠️ This Pi session was reloaded or replaced, so its Discord link is dead. Run `/pi-discord-remote start` in the terminal to reconnect.",
+        )
+        .catch(() => {});
+    }
   }
 
   // 🛑 on any bot message in the session channel aborts the running turn.
   function attachAbortReactionListener(c: Client): void {
     c.on("messageReactionAdd", async (reaction, user) => {
-      if (user.bot || reaction.emoji.name !== "🛑") return;
-      if (reaction.message.channelId !== runtime.activeChannelId) return;
-      if (
-        activeConfig?.allowedUserIds?.length &&
-        !activeConfig.allowedUserIds.includes(user.id)
-      ) {
-        return;
-      }
-      if (!agentBusy) return;
-      if (lastCtx?.abort) {
-        logEvent("abort", "abort requested from Discord reaction");
-        lastCtx.abort();
+      try {
+        await handleAbortReaction(reaction, user);
+      } catch (err) {
+        noteDropped("reaction_dropped", err);
       }
     });
+  }
+
+  async function handleAbortReaction(reaction: any, user: any): Promise<void> {
+    if (user.bot || reaction.emoji.name !== "🛑") return;
+    if (reaction.message.channelId !== runtime.activeChannelId) return;
+    if (
+      activeConfig?.allowedUserIds?.length &&
+      !activeConfig.allowedUserIds.includes(user.id)
+    ) {
+      return;
+    }
+    if (!agentBusy) return;
+    if (tryAbort(lastCtx)) {
+      logEvent("abort", "abort requested from Discord reaction");
+    }
   }
 
   // ── Session cleanup ───────────────────────────────────────────────────────
@@ -868,15 +937,19 @@ export default function (pi: ExtensionAPI) {
 
     // ── Reconnection handling (for post-connect disconnects only) ──────
     client.on("error", (err) => {
-      noteError("client_error", err?.message ?? String(err));
-      setStatusFn("pi-discord-remote", "⚠️ Discord: error");
+      guardOperation(() => {
+        noteError("client_error", err?.message ?? String(err));
+        setStatusFn("pi-discord-remote", "⚠️ Discord: error");
+      }, (e) => noteDropped("client_error_listener_dropped", e));
     });
 
     client.on("shardDisconnect", () => {
-      if (isShuttingDown) return;
-      logEvent("gateway_disconnect", "socket dropped, starting reconnect");
-      setStatusFn("pi-discord-remote", "🔄 Discord: reconnecting…");
-      scheduleReconnect();
+      guardOperation(() => {
+        if (isShuttingDown) return;
+        logEvent("gateway_disconnect", "socket dropped, starting reconnect");
+        setStatusFn("pi-discord-remote", "🔄 Discord: reconnecting…");
+        scheduleReconnect();
+      }, (e) => noteDropped("shard_disconnect_listener_dropped", e));
     });
 
     // ── Await login + ready so we can surface immediate errors ─────────
@@ -1397,12 +1470,11 @@ export default function (pi: ExtensionAPI) {
             ctx.ui.notify("No config found. Run /pi-discord-remote setup first.", "error");
             return;
           }
-          await startClient(
-            cfg,
-            ctx.cwd,
-            (msg, level) => ctx.ui.notify(msg, level),
-            (key, val) => ctx.ui.setStatus(key, val),
-          );
+          // The client outlives this command (reconnect notices and status
+          // updates come from Discord callbacks later), so hand it ctx.ui calls
+          // that drop once pi invalidates this ctx.
+          const ui = uiCallbacks(ctx);
+          await startClient(cfg, ctx.cwd, ui.notify, ui.setStatus);
           break;
         }
 
@@ -1416,7 +1488,7 @@ export default function (pi: ExtensionAPI) {
           clearReconnectTimer();
           reconnectAttempt = 0;
           reconnectFailed = false;
-          await deleteSessionChannel((key, val) => ctx.ui.setStatus(key, val));
+          await deleteSessionChannel(uiCallbacks(ctx).setStatus);
           await client.destroy().catch(() => {});
           client = null;
           channelCache.clear();
@@ -1541,5 +1613,5 @@ export default function (pi: ExtensionAPI) {
       (msg, level) => console.error(`[pi-discord-remote] ${level}: ${msg}`),
       () => {},
     );
-  })();
+  })().catch((err) => noteError("auto_connect_failed", String(err)));
 }
