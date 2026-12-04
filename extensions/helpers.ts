@@ -206,6 +206,62 @@ export function guardOperation(
 }
 
 /**
+ * Wait for a client's `ready` event, rejecting after `ms`. Optionally run
+ * `onReady` (awaited) before resolving — used to do channel selection inside
+ * the single ready handler.
+ *
+ * Registration must happen BEFORE `login()` so a fast `ready` is not missed.
+ *
+ * `cancel()` clears the pending timeout — always call it (from a `finally`)
+ * when giving up before the wait completes, e.g. when `login()` rejected first
+ * because Discord was unreachable. And the rejection is pre-attached to a
+ * no-op handler: an orphaned ready-wait firing 30s later must never reach the
+ * process as an unhandled rejection — pi treats that as an uncaughtException
+ * and exits.
+ */
+export function waitForReady(
+  emitter: { once(event: "ready", listener: (...args: any[]) => unknown): unknown },
+  ms: number,
+  onReady?: (...args: any[]) => unknown,
+): { ready: Promise<void>; cancel: () => void } {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let settled = false;
+  const settle = (fn: () => void) => {
+    if (settled) return;
+    settled = true;
+    fn();
+  };
+
+  const ready = new Promise<void>((resolve, reject) => {
+    const label = ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`;
+    timer = setTimeout(() => {
+      settle(() => reject(new Error(`ready timeout (${label})`)));
+    }, ms);
+    emitter.once("ready", async (...args: any[]) => {
+      if (settled) return;
+      if (timer) clearTimeout(timer);
+      try {
+        await onReady?.(...args);
+        settle(resolve);
+      } catch (err) {
+        settle(() => reject(err instanceof Error ? err : new Error(String(err))));
+      }
+    });
+  });
+
+  // A rejection nobody ever awaits still counts as unhandled — swallow it here.
+  ready.catch(() => {});
+
+  return {
+    ready,
+    cancel: () => {
+      if (timer) clearTimeout(timer);
+      settled = true;
+    },
+  };
+}
+
+/**
  * Abort a turn through a possibly stale ctx. Reading `.abort` on a stale ctx
  * already throws, so the whole access is guarded. Returns false when nothing
  * could be aborted (no ctx, or a ctx pi no longer accepts).

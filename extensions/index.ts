@@ -48,9 +48,11 @@ import {
   guardOperation,
   isStaleCtxError,
   tryAbort,
+  waitForReady,
 } from "./helpers.js";
 
 // ─── Reconnection constants ──────────────────────────────────────────────────
+const READY_TIMEOUT_MS = 30_000;
 const RECONNECT_BASE_DELAY_MS = 2_000;
 const RECONNECT_MAX_DELAY_MS = 60_000;
 const RECONNECT_MAX_ATTEMPTS = 10;
@@ -703,16 +705,13 @@ export default function (pi: ExtensionAPI) {
       }, (e) => noteDropped("shard_disconnect_listener_dropped", e));
     });
 
+    // Registered before login so a fast `ready` is not missed; cancelled in
+    // the finally so an abandoned wait cannot reject later and kill pi.
+    const readyWait = waitForReady(client!, READY_TIMEOUT_MS);
+
     try {
       await client.login(cfg.token);
-      // Wait for ready
-      await new Promise<void>((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error("ready timeout")), 30_000);
-        client!.once("ready", () => {
-          clearTimeout(timeout);
-          resolve();
-        });
-      });
+      await readyWait.ready;
 
       // Successfully reconnected — restore channel reference
       reconnectAttempt = 0;
@@ -733,8 +732,10 @@ export default function (pi: ExtensionAPI) {
         }
       }
     } catch (err: any) {
-      noteError("reconnect_failed", err.message);
+      noteError("reconnect_failed", err?.message ?? String(err));
       scheduleReconnect();
+    } finally {
+      readyWait.cancel();
     }
   }
 
@@ -953,12 +954,12 @@ export default function (pi: ExtensionAPI) {
     });
 
     // ── Await login + ready so we can surface immediate errors ─────────
-    // Register the ready listener BEFORE login to avoid a race window
-    // where ready fires before the Promise is constructed.
-    const readyPromise = new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error("ready timeout (30s)")), 30_000);
-      client!.once("ready", async (c) => {
-        clearTimeout(timeout);
+    // Registered BEFORE login to avoid a race window where ready fires
+    // before the wait exists.
+    const readyWait = waitForReady(
+      client!,
+      READY_TIMEOUT_MS,
+      async (c: Client<true>) => {
         // Channel selection happens inside this single ready handler
         const mode = cfg.channelMode ?? "project";
         const projectKey = projectChannelName(cwd);
@@ -1021,24 +1022,27 @@ export default function (pi: ExtensionAPI) {
           runtime.activeChannelId = cfg.channelId ?? null;
           setStatusFn("pi-discord-remote", `🔌 Discord: ${c.user.tag} (fallback)`);
         }
-        resolve();
-      });
-    });
+      },
+    );
 
     try {
       setStatusFn("pi-discord-remote", "🔌 Discord: connecting…");
       await client.login(cfg.token);
-      await readyPromise;
+      await readyWait.ready;
     } catch (err: any) {
       // Initial login failure — clean up and notify immediately
-      noteError("login_failed", err.message);
+      noteError("login_failed", err?.message ?? String(err));
       await client.destroy().catch(() => {});
       client = null;
       activeConfig = null;
       connectNotify = null;
       connectSetStatus = null;
-      notifyFn(`❌ Failed to connect: ${err.message}`, "error");
+      notifyFn(`❌ Failed to connect: ${err?.message ?? String(err)}`, "error");
       setStatusFn("pi-discord-remote", undefined);
+    } finally {
+      // Never leave a live ready-timer behind: it would reject an unawaited
+      // promise 30s later, which pi reports as an uncaughtException and exits.
+      readyWait.cancel();
     }
   }
 
