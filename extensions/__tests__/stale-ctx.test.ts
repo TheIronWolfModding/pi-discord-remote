@@ -200,7 +200,7 @@ describe("Discord callbacks after the session ctx went stale", () => {
     await settle();
     expectPiSurvives();
     expect(sent).toEqual([]);
-    expect(replies.some((r) => r.includes("/pi-discord-remote start"))).toBe(true);
+    expect(replies.some((r) => r.includes("/discord-remote start"))).toBe(true);
   });
 
   it("drops a steer whose pi is stale and still replies to the user", async () => {

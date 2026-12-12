@@ -1,7 +1,7 @@
 /**
  * pi-discord-remote — control this Pi session from Discord
  *
- * Each /pi-discord-remote start creates a fresh text channel named after the
+ * Each /discord-remote start creates a fresh text channel named after the
  * current working directory + date (e.g. "kaleidoscope-may09").  On stop
  * (or session shutdown) the channel is deleted to stay within Discord's
  * per-server channel limit.
@@ -11,11 +11,11 @@
  *   • Manage Channels                    (new — for create + rename)
  *
  * Commands:
- *   /pi-discord-remote setup       — interactive setup (token, guildId, categoryId, allowed users)
- *   /pi-discord-remote start       — create channel + connect
- *   /pi-discord-remote stop        — delete channel + disconnect
- *   /pi-discord-remote status      — show connection state
- *   /pi-discord-remote open-config — edit config.json in the editor
+ *   /discord-remote setup       — interactive setup (token, guildId, categoryId, allowed users)
+ *   /discord-remote start       — create channel + connect
+ *   /discord-remote stop        — delete channel + disconnect
+ *   /discord-remote status      — show connection state
+ *   /discord-remote open-config — edit config.json in the editor
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -633,7 +633,7 @@ export default function (pi: ExtensionAPI) {
       reconnectFailed = true;
       logEvent("reconnect_gave_up", `after ${RECONNECT_MAX_ATTEMPTS} attempts`);
       connectNotify?.(
-        `❌ Discord reconnect failed after ${RECONNECT_MAX_ATTEMPTS} attempts. Run /pi-discord-remote start to retry.`,
+        `❌ Discord reconnect failed after ${RECONNECT_MAX_ATTEMPTS} attempts. Run /discord-remote start to retry.`,
         "error",
       );
       connectSetStatus?.("pi-discord-remote", "❌ Discord: reconnect failed");
@@ -825,7 +825,7 @@ export default function (pi: ExtensionAPI) {
       noteDropped("inbound_send_dropped", err);
       await message
         .reply(
-          "⚠️ This Pi session was reloaded or replaced, so its Discord link is dead. Run `/pi-discord-remote start` in the terminal to reconnect.",
+          "⚠️ This Pi session was reloaded or replaced, so its Discord link is dead. Run `/discord-remote start` in the terminal to reconnect.",
         )
         .catch(() => {});
     }
@@ -885,7 +885,7 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
-  // Auto-connect removed — user must run /pi-discord-remote start explicitly.
+  // Auto-connect removed — user must run /discord-remote start explicitly.
 
   // ── Connect + channel-create helper ──────────────────────────────────────
 
@@ -1404,7 +1404,7 @@ export default function (pi: ExtensionAPI) {
 
   // ── Command ───────────────────────────────────────────────────────────────
 
-  pi.registerCommand("pi-discord-remote", {
+  pi.registerCommand("discord-remote", {
     description: "Control this Pi session from Discord (creates a new channel per session)",
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     handler: async (args: any, ctx: any) => {
@@ -1471,7 +1471,7 @@ export default function (pi: ExtensionAPI) {
         case "start": {
           const cfg = await loadConfig();
           if (!cfg) {
-            ctx.ui.notify("No config found. Run /pi-discord-remote setup first.", "error");
+            ctx.ui.notify("No config found. Run /discord-remote setup first.", "error");
             return;
           }
           // The client outlives this command (reconnect notices and status
@@ -1506,7 +1506,7 @@ export default function (pi: ExtensionAPI) {
           lastPostedMessageId = null;
           lastTextMessageId = null;
           ctx.ui.setStatus("pi-discord-remote", undefined);
-          logEvent("disconnect", "manual /pi-discord-remote stop");
+          logEvent("disconnect", "manual /discord-remote stop");
           ctx.ui.notify("Disconnected from Discord.", "info");
           break;
         }
@@ -1535,11 +1535,11 @@ export default function (pi: ExtensionAPI) {
             );
           } else if (reconnectFailed) {
             ctx.ui.notify(
-              `❌ Reconnect failed after ${RECONNECT_MAX_ATTEMPTS} attempts. Run /pi-discord-remote stop then start to retry.`,
+              `❌ Reconnect failed after ${RECONNECT_MAX_ATTEMPTS} attempts. Run /discord-remote stop then start to retry.`,
               "error",
             );
           } else {
-            ctx.ui.notify("❌ Not connected. Run /pi-discord-remote start.", "info");
+            ctx.ui.notify("❌ Not connected. Run /discord-remote start.", "info");
           }
           break;
         }
@@ -1591,13 +1591,13 @@ export default function (pi: ExtensionAPI) {
         default: {
           ctx.ui.notify(
             [
-              "/pi-discord-remote setup       — configure bot token, guild, category",
-              "/pi-discord-remote start       — create channel + connect",
-              "/pi-discord-remote stop        — delete channel + disconnect",
-              "/pi-discord-remote status      — show connection state",
-              "/pi-discord-remote abort       — abort the running turn",
-              "/pi-discord-remote debug [n]   — show the last n diagnostic log lines",
-              "/pi-discord-remote open-config — edit config JSON",
+              "/discord-remote setup       — configure bot token, guild, category",
+              "/discord-remote start       — create channel + connect",
+              "/discord-remote stop        — delete channel + disconnect",
+              "/discord-remote status      — show connection state",
+              "/discord-remote abort       — abort the running turn",
+              "/discord-remote debug [n]   — show the last n diagnostic log lines",
+              "/discord-remote open-config — edit config JSON",
               "Config options: steering, thinking, stream, toolCalls, mirrorLocalInput, typing, chunkChars, mention, channelMode (project|session), keepChannel, autoConnect",
             ].join("\n"),
             "info",

@@ -4,7 +4,7 @@
 
 ![pi-discord-remote demo](demo.gif)
 
-Each time you run `/pi-discord-remote start`, the extension automatically creates a **new Discord text channel** named after your current project + date (e.g. `kaleidoscope-may09`). Messages sent in that channel are injected into Pi as user prompts; Pi's responses are posted back. When you stop, the channel is deleted — keeping your server clean within Discord's channel limit.
+Each time you run `/discord-remote start`, the extension automatically creates a **new Discord text channel** named after your current project + date (e.g. `kaleidoscope-may09`). Messages sent in that channel are injected into Pi as user prompts; Pi's responses are posted back. When you stop, the channel is deleted — keeping your server clean within Discord's channel limit.
 
 ## Install
 
@@ -25,11 +25,11 @@ pi install npm:pi-discord-remote
 ## Usage
 
 ```
-/pi-discord-remote setup        — configure token, server ID, optional category
-/pi-discord-remote start        — create channel + connect
-/pi-discord-remote stop         — delete channel + disconnect
-/pi-discord-remote status       — show connection state
-/pi-discord-remote open-config  — edit config JSON in Pi's editor
+/discord-remote setup        — configure token, server ID, optional category
+/discord-remote start        — create channel + connect
+/discord-remote stop         — delete channel + disconnect
+/discord-remote status       — show connection state
+/discord-remote open-config  — edit config JSON in Pi's editor
 ```
 
 ### Setup prompts
@@ -75,16 +75,16 @@ For CI or headless setups, you can skip `setup` entirely and set these env vars:
 | `keepChannel` | boolean | `false` | Keep the session channel after stop/shutdown instead of deleting it |
 | `autoConnect` | boolean | `false` | Connect on Pi startup (useful for headless/`--print`/RPC sessions) |
 
-Edit config with `/pi-discord-remote open-config`.
+Edit config with `/discord-remote open-config`.
 
 ## How it works
 
 The extension loads silently on Pi startup — no channel is created until you explicitly run the command.
 
-- **`/pi-discord-remote start`** — bot logs in, creates a text channel named `<project>-<mon><dd>-<HHMM>`, and starts listening there only
+- **`/discord-remote start`** — bot logs in, creates a text channel named `<project>-<mon><dd>-<HHMM>`, and starts listening there only
 - **Incoming message** — injected as a user prompt into the active Pi session; bot reacts ⏳ while Pi works, then posts the full response back
 - **Tool calls** — each tool invocation is labeled (🔧 bash, 📄 read, ✏️ edit, etc.) with a detail line; if `toolResponses` is on, results follow as ↩️/❌ code blocks
-- **`/pi-discord-remote stop`** (or Pi exit) — channel is deleted, bot disconnects
+- **`/discord-remote stop`** (or Pi exit) — channel is deleted, bot disconnects
 
 ### Steering and local activity
 
@@ -96,7 +96,7 @@ The extension loads silently on Pi startup — no channel is created until you e
   of who started the turn.
 - **Thinking is streamed** as `💭 …` chunks (disable with `"thinking": false`).
 - **Abort from Discord**: react 🛑 on any bot message, send a bare `🛑` / `stop`
-  message, or run `/pi-discord-remote abort` in Pi.
+  message, or run `/discord-remote abort` in Pi.
 
 ### Optional image skill tool
 
@@ -110,7 +110,7 @@ If you want to send an image, use the explicit `discord_send_image` tool (opt-in
 
 Exactly one source should be provided per call. If omitted, the tool falls back to the latest `agent_browser` image artifact path.
 
-`/pi-discord-remote status` now shows the active **Channel ID** so you can pass it directly to `discord_send_image`.
+`/discord-remote status` now shows the active **Channel ID** so you can pass it directly to `discord_send_image`.
 
 The tool returns explicit send errors (for example `unknown_channel:<id>` or timeout/HTTP errors) instead of silently forwarding images.
 
@@ -132,13 +132,13 @@ Every Discord event (connect, gateway disconnect, reconnect attempt, login error
 ~/.pi/agent/pi-discord-remote/diagnostics.log     # override with PI_DISCORD_LOG_DIR
 ```
 
-- `/pi-discord-remote status` — channel, output target, gateway ready state, last posted message id, last error
-- `/pi-discord-remote debug 50` — tail the last 50 log lines inside Pi
+- `/discord-remote status` — channel, output target, gateway ready state, last posted message id, last error
+- `/discord-remote debug 50` — tail the last 50 log lines inside Pi
 - The log is plain text, so an agent with shell access can read it directly
 - `*_dropped` lines are operations Pi rejected after the session was reloaded or
   replaced (`/reload`, `/new`, `/resume`, `/fork`) — the Discord link belonged to the
   previous session, so the update was dropped instead of crashing Pi. Run
-  `/pi-discord-remote start` in the terminal to re-link the current session.
+  `/discord-remote start` in the terminal to re-link the current session.
 
 ## License
 

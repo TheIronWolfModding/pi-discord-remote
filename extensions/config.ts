@@ -43,7 +43,7 @@ export interface Config {
   chunkChars?: number;
   /** Keep the session channel after stop/shutdown instead of deleting it (default: false) */
   keepChannel?: boolean;
-  /** Auto-connect when Pi starts, without running /pi-discord-remote start (default: false) */
+  /** Auto-connect when Pi starts, without running /discord-remote start (default: false) */
   autoConnect?: boolean;
   /** "project" (default) reuses one channel per project dir; "session" creates a channel per session */
   channelMode?: "project" | "session";
