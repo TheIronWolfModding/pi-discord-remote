@@ -631,6 +631,7 @@ export default function (pi: ExtensionAPI) {
         `[pi-discord-remote] Max reconnect attempts (${RECONNECT_MAX_ATTEMPTS}) reached. Giving up.`,
       );
       reconnectFailed = true;
+      syncAskToolActive();
       logEvent("reconnect_gave_up", `after ${RECONNECT_MAX_ATTEMPTS} attempts`);
       connectNotify?.(
         `❌ Discord reconnect failed after ${RECONNECT_MAX_ATTEMPTS} attempts. Run /discord-remote start to retry.`,
@@ -719,6 +720,7 @@ export default function (pi: ExtensionAPI) {
       console.log(`[pi-discord-remote] Reconnected successfully → #${channelLabel}`);
       notify(`✅ Discord reconnected → #${channelLabel}`, "success");
       setStatus("pi-discord-remote", `🔌 Discord: #${channelLabel}`);
+      syncAskToolActive();
 
       // Post a notice in the channel so the user knows we're back
       if (runtime.activeChannelId) {
@@ -882,7 +884,14 @@ export default function (pi: ExtensionAPI) {
       activeConfig = null;
       runtime.activeChannelId = null;
       runtime.sessionChannelName = null;
+      syncAskToolActive();
     }
+  });
+
+  // After /reload or a replaced session, pi re-initializes the active set and
+  // this tool would come back inactive even if the client survived — resync.
+  pi.on("session_start", () => {
+    syncAskToolActive();
   });
 
   // Auto-connect removed — user must run /discord-remote start explicitly.
@@ -1022,6 +1031,7 @@ export default function (pi: ExtensionAPI) {
           runtime.activeChannelId = cfg.channelId ?? null;
           setStatusFn("pi-discord-remote", `🔌 Discord: ${c.user.tag} (fallback)`);
         }
+        syncAskToolActive();
       },
     );
 
@@ -1037,6 +1047,7 @@ export default function (pi: ExtensionAPI) {
       activeConfig = null;
       connectNotify = null;
       connectSetStatus = null;
+      syncAskToolActive();
       notifyFn(`❌ Failed to connect: ${err?.message ?? String(err)}`, "error");
       setStatusFn("pi-discord-remote", undefined);
     } finally {
@@ -1090,8 +1101,27 @@ export default function (pi: ExtensionAPI) {
   // Send questions to Discord — avoids the TUI-only dialog from
   // @juicesharp/rpiv-ask-user-question that remote users can't see.
   // When Discord is connected, use this tool instead of ask_user_question.
+
+  // Declared to the model only while the gateway is ready — the schema costs
+  // ~215 prompt tokens per turn. Registered with defaultActive:false below;
+  // every connect/disconnect path calls this to sync the active tool set.
+  function syncAskToolActive(): void {
+    const name = "discord_ask_user_question";
+    try {
+      const active = pi.getActiveTools();
+      const want = Boolean(client?.isReady());
+      if (active.includes(name) === want) return;
+      pi.setActiveTools(
+        want ? [...active, name] : active.filter((n) => n !== name),
+      );
+    } catch {
+      // Session replaced/reloaded mid-flight — nothing to sync into.
+    }
+  }
+
   pi.registerTool({
     name: "discord_ask_user_question",
+    defaultActive: false,
     label: "Ask User Question (Discord)",
     description:
       "Ask the user one or more structured clarifying questions via Discord. " +
@@ -1511,6 +1541,7 @@ export default function (pi: ExtensionAPI) {
           runtime.sessionChannelName = null;
           connectNotify = null;
           connectSetStatus = null;
+          syncAskToolActive();
           streamBuf = null;
           turnPosted = false;
           lastPostedMessageId = null;
