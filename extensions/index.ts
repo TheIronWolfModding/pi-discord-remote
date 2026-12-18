@@ -1074,6 +1074,12 @@ export default function (pi: ExtensionAPI) {
   // ── System prompt hint: prefer Discord version when connected ──────────
 
   pi.on("before_agent_start", async (event, _ctx) => {
+    // Reconcile the loadout before every request. On /resume the transcript's
+    // recorded loadout re-activates this tool after session_start runs, so a
+    // session_start-only sync no-ops; pi treats the live loadout set here as
+    // authoritative (see _prepareRun), and deactivating a restored tool also
+    // drops pi's pending restore set.
+    syncAskToolActive();
     if (!client?.isReady()) return;
     const activeChannelId = runtime.activeChannelId ?? activeConfig?.channelId;
     return {
