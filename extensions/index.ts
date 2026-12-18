@@ -1069,10 +1069,14 @@ export default function (pi: ExtensionAPI) {
       systemPrompt:
         event.systemPrompt +
         "\n\n" +
+        // NOTE: the channel-ID / discord_send_image hint is commented out below
+        // together with the tool itself (tool not used currently).
+        /*
         (activeChannelId
           ? `Active Discord session channel ID: ${activeChannelId}. ` +
             "When using discord_send_image, pass this as channelId.\n\n"
           : "") +
+        */
         "When you need to ask the user a clarifying question, use the " +
         "discord_ask_user_question tool instead of ask_user_question. " +
         "The Discord version sends questions to the user's Discord channel. " +
@@ -1345,7 +1349,12 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
-  // ── Tool: discord_send_image (opt-in; no automatic forwarding) ──────────
+  // ── Tool: discord_send_image ── COMMENTED OUT: not used currently ──────
+  // Disabled in this fork because we never ask pi to push images to Discord.
+  // Dropping it removes ~130 prompt tokens per turn. sendAttachmentToActiveChannel
+  // and lastImageArtifactPath are kept intact for a future re-enable.
+  // To re-enable: uncomment the block, run `npm run build`, restart pi.
+  /*
   pi.registerTool({
     name: "discord_send_image",
     label: "Send Image To Discord",
@@ -1401,6 +1410,7 @@ export default function (pi: ExtensionAPI) {
       };
     },
   });
+  */
 
   // ── Command ───────────────────────────────────────────────────────────────
 
